@@ -142,18 +142,49 @@ class TestRepositoryScanner(unittest.TestCase):
 
     def test_skips_symlinks_to_files_and_dirs(self) -> None:
         target_file = _create_file(self.root / "real.py")
+        outside_dir = self.root / "sub_target"
+        _create_file(outside_dir / "nested.py")
         broken_link = self.root / "broken.py"
         file_link = self.root / "link.py"
+        dir_link = self.root / "dir_link"
         try:
             broken_link.symlink_to(self.root / "does_not_exist.py")
             file_link.symlink_to(target_file)
+            dir_link.symlink_to(outside_dir, target_is_directory=True)
         except OSError:
             self.skipTest("Symlinks are not supported in this environment.")
 
         result = scan_repository(self.root)
 
+        self.assertEqual(result.total_files, 2)
+        self.assertEqual(
+            [f.relative_path for f in result.files],
+            ["real.py", "sub_target/nested.py"],
+        )
+
+    def test_python_312_compatible_regular_file_check(self) -> None:
+        _create_file(self.root / "app.py", "x = 1\n")
+        (self.root / "nested_dir").mkdir()
+        link_path = self.root / "sym.py"
+        try:
+            link_path.symlink_to(self.root / "app.py")
+        except OSError:
+            self.skipTest("Symlinks are not supported in this environment.")
+
+        original_is_file = Path.is_file
+
+        def py312_is_file(self_path: Path) -> bool:
+            # Mimic Python 3.12 signature: no follow_symlinks keyword argument.
+            return original_is_file(self_path)
+
+        with patch.object(Path, "is_file", py312_is_file):
+            result = scan_repository(self.root)
+
         self.assertEqual(result.total_files, 1)
-        self.assertEqual([f.relative_path for f in result.files], ["real.py"])
+        self.assertEqual(result.total_folders, 1)
+        self.assertEqual([f.relative_path for f in result.files], ["app.py"])
+        self.assertEqual(result.folders, ["nested_dir"])
+        self.assertEqual(result.errors, [])
 
     def test_invalid_paths_raise_error(self) -> None:
         missing = self.root / "does_not_exist"
@@ -209,14 +240,14 @@ class TestRepositoryScanner(unittest.TestCase):
     def test_file_permission_error_is_recorded(self) -> None:
         _create_file(self.root / "ok.py")
         bad_file = _create_file(self.root / "bad.py")
-        original_is_file = Path.is_file
+        original_lstat = Path.lstat
 
-        def fake_is_file(self_path: Path, *args, **kwargs) -> bool:
+        def fake_lstat(self_path: Path, *args, **kwargs):
             if self_path == bad_file:
                 raise PermissionError(errno.EACCES, "Permission denied", str(self_path))
-            return original_is_file(self_path, *args, **kwargs)
+            return original_lstat(self_path, *args, **kwargs)
 
-        with patch.object(Path, "is_file", fake_is_file):
+        with patch.object(Path, "lstat", fake_lstat):
             result = scan_repository(self.root)
 
         self.assertEqual(result.total_files, 1)

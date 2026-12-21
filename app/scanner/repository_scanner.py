@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import stat
 from typing import Any
 
 from .language_map import (
@@ -215,7 +216,8 @@ class RepositoryScanner:
                 relative_path = _format_relative_path(file_path, root)
 
                 try:
-                    is_regular_file = file_path.is_file(follow_symlinks=False)
+                    # Use lstat() + S_ISREG() for Python 3.12 compatibility without following symlinks.
+                    is_regular_file = stat.S_ISREG(file_path.lstat().st_mode)
                 except OSError as exc:
                     errors.append(ScanError(path=relative_path, error=str(exc)))
                     continue
