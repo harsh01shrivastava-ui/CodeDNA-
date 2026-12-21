@@ -29,6 +29,14 @@ class JobNotReadyError(Exception):
     """Raised when a job's result is requested before it has completed."""
 
 
+class LocalPathsUnsupportedError(Exception):
+    """Raised when a local filesystem path is submitted on a serverless runtime."""
+
+
+class BackgroundJobsUnavailableError(Exception):
+    """Raised when background job endpoints are called on a serverless runtime."""
+
+
 def build_error_payload(
     code: str,
     message: str,
@@ -144,6 +152,28 @@ def register_exception_handlers(app: FastAPI) -> None:
         return _json_error(
             status.HTTP_409_CONFLICT,
             "JOB_NOT_READY",
+            str(exc),
+        )
+
+    @app.exception_handler(LocalPathsUnsupportedError)
+    async def handle_local_paths_unsupported(
+        _request: Request,
+        exc: LocalPathsUnsupportedError,
+    ) -> JSONResponse:
+        return _json_error(
+            status.HTTP_400_BAD_REQUEST,
+            "LOCAL_PATHS_UNSUPPORTED_ON_SERVERLESS",
+            str(exc),
+        )
+
+    @app.exception_handler(BackgroundJobsUnavailableError)
+    async def handle_jobs_unavailable(
+        _request: Request,
+        exc: BackgroundJobsUnavailableError,
+    ) -> JSONResponse:
+        return _json_error(
+            status.HTTP_501_NOT_IMPLEMENTED,
+            "JOB_MODE_UNAVAILABLE_SERVERLESS",
             str(exc),
         )
 

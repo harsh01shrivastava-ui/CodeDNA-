@@ -45,12 +45,21 @@ class ErrorResponse(BaseModel):
     error: ErrorDetail
 
 
+class RuntimeFeatures(BaseModel):
+    """Capabilities supported by the current backend runtime environment."""
+
+    background_jobs: bool = True
+    local_paths: bool = True
+    git_clone_mode: Literal["full_git", "github_api"] = "full_git"
+
+
 class HealthResponse(BaseModel):
     """Response schema for the liveness health endpoint."""
 
     status: Literal["ok"] = "ok"
     service: str = "CodeDNA API"
     version: str = "1.0.0"
+    features: RuntimeFeatures | None = None
 
 
 class ComplexityOptions(BaseModel):

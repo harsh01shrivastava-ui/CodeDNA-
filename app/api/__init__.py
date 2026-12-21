@@ -1,11 +1,19 @@
 """FastAPI integration layer for CodeDNA."""
 
 from .errors import (
+    BackgroundJobsUnavailableError,
     JobNotFoundError,
     JobNotReadyError,
+    LocalPathsUnsupportedError,
     RepositoryPathNotAllowedError,
     build_error_payload,
     register_exception_handlers,
+)
+from .github_archive import (
+    ArchiveLimits,
+    downloaded_github_archive,
+    fetch_github_evolution,
+    safe_extract_tarball,
 )
 from .github_source import (
     CLONE_TIMEOUT_ENV_VAR,
@@ -16,6 +24,13 @@ from .github_source import (
     cloned_github_repository,
     is_remote_url_input,
     validate_github_url,
+)
+from .runtime import (
+    SERVERLESS_ENV_VAR,
+    get_runtime_features,
+    has_git_binary,
+    is_serverless_mode,
+    should_use_github_archive,
 )
 from .jobs import DEFAULT_MAX_JOBS, DEFAULT_MAX_WORKERS, JobStore
 from .routes import router
@@ -36,6 +51,7 @@ from .schemas import (
     FullAnalysisResponse,
     HealthResponse,
     JobStatusResponse,
+    RuntimeFeatures,
     ScanRequest,
 )
 from .service import ALLOWED_ROOTS_ENV_VAR, AnalysisOrchestrator, parse_allowed_roots
@@ -43,13 +59,25 @@ from .service import ALLOWED_ROOTS_ENV_VAR, AnalysisOrchestrator, parse_allowed_
 __all__ = [
     "ALL_MODULES",
     "ALLOWED_ROOTS_ENV_VAR",
+    "ArchiveLimits",
+    "BackgroundJobsUnavailableError",
     "CLONE_TIMEOUT_ENV_VAR",
     "DEFAULT_CLONE_TIMEOUT_SECONDS",
     "GitHubCloneError",
     "GitHubRepoSpec",
     "InvalidGitHubUrlError",
+    "LocalPathsUnsupportedError",
+    "RuntimeFeatures",
+    "SERVERLESS_ENV_VAR",
     "cloned_github_repository",
+    "downloaded_github_archive",
+    "fetch_github_evolution",
+    "get_runtime_features",
+    "has_git_binary",
     "is_remote_url_input",
+    "is_serverless_mode",
+    "safe_extract_tarball",
+    "should_use_github_archive",
     "validate_github_url",
     "AnalysisOrchestrator",
     "AnalysisRequest",

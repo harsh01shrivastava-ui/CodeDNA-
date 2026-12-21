@@ -20,6 +20,8 @@ export interface TopBarProps {
   isLoading: boolean;
   mode: AnalysisMode;
   onModeChange: (mode: AnalysisMode) => void;
+  backgroundJobsEnabled?: boolean;
+  localPathsEnabled?: boolean;
   backendStatus: BackendHealthStatus;
   onRecheckBackend: () => void;
   theme: "dark" | "light";
@@ -48,6 +50,8 @@ export function TopBar({
   isLoading,
   mode,
   onModeChange,
+  backgroundJobsEnabled = true,
+  localPathsEnabled = true,
   backendStatus,
   onRecheckBackend,
   theme,
@@ -100,9 +104,21 @@ export function TopBar({
               type="text"
               value={repositoryPath}
               onChange={(event) => onRepositoryPathChange(event.target.value)}
-              placeholder="Local path or public GitHub URL (e.g. https://github.com/owner/repo)"
-              aria-label="Local repository path or public GitHub HTTPS URL"
-              title="Enter a local directory path or a public https://github.com/owner/repository URL"
+              placeholder={
+                localPathsEnabled
+                  ? "Local path or public GitHub URL (e.g. https://github.com/owner/repo)"
+                  : "Public GitHub URL (e.g. https://github.com/owner/repository)"
+              }
+              aria-label={
+                localPathsEnabled
+                  ? "Local repository path or public GitHub HTTPS URL"
+                  : "Public GitHub HTTPS URL"
+              }
+              title={
+                localPathsEnabled
+                  ? "Enter a local directory path or a public https://github.com/owner/repository URL"
+                  : "Enter a public https://github.com/owner/repository URL (local filesystem paths are disabled in deployed serverless mode)"
+              }
               className="h-9 w-full rounded-lg border pl-9 pr-3 font-mono text-xs outline-none transition-colors focus:border-blue-500 sm:text-sm"
               style={{
                 backgroundColor: "var(--surface-canvas)",
@@ -115,8 +131,9 @@ export function TopBar({
             className="mt-1 hidden truncate text-[10px] sm:block"
             style={{ color: "var(--text-muted)" }}
           >
-            Supports local directories and public HTTPS GitHub repositories
-            (full clone, temporary cleanup after analysis).
+            {localPathsEnabled
+              ? "Supports local directories and public HTTPS GitHub repositories (full clone, temporary cleanup after analysis)."
+              : "Deployed serverless mode: public HTTPS GitHub repositories only (synchronous analysis, temporary archive cleanup)."}
           </p>
         </div>
 
@@ -132,8 +149,14 @@ export function TopBar({
         >
           <button
             type="button"
+            disabled={!backgroundJobsEnabled}
             onClick={() => onModeChange("job")}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+            title={
+              backgroundJobsEnabled
+                ? "Run analysis as a background job with stage polling"
+                : "Background jobs are disabled in serverless mode"
+            }
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               mode === "job"
                 ? "bg-blue-600 text-white"
                 : "hover:opacity-100 opacity-75"

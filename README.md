@@ -119,6 +119,34 @@ npm --prefix frontend run build
 - `GET /api/v1/jobs/{job_id}` — Poll job status and current stage
 - `GET /api/v1/jobs/{job_id}/result` — Fetch completed job result
 
+## Deploying on Vercel (Single Project)
+
+CodeDNA deploys both the React + Vite frontend (`frontend/dist`) and FastAPI backend (`api/index.py`) inside **one Vercel project** on the same origin:
+
+- `/api/*`, `/health`, `/docs`, and `/openapi.json` route to `api/index.py` (FastAPI).
+- All other routes serve the built React SPA from `frontend/dist`.
+- `.python-version` pins Python **`3.12`** (verified compatible with all pinned wheels in `requirements.txt`).
+- `vercel.json` builds `frontend/` via `cd frontend && npm ci && npm run build` and sets `maxDuration: 60` on `api/index.py`.
+
+### Deployment Steps
+
+1. Import the GitHub repository (`https://github.com/harsh01shrivastava-ui/CodeDNA-`) into Vercel.
+2. Keep the **Root Directory** as `.` (Vercel reads `vercel.json` automatically).
+3. *(Optional)* Add environment variables in **Project Settings → Environment Variables**:
+   - `GITHUB_TOKEN` — Optional server-side GitHub token (raises GitHub REST API rate limits from 60 to 5,000 req/hr and enables per-commit file churn stats on up to 15 recent commits; never exposed to the browser).
+   - `CODEDNA_MAX_ARCHIVE_BYTES`, `CODEDNA_MAX_EXTRACTED_BYTES`, `CODEDNA_MAX_EXTRACTED_FILES`, `CODEDNA_MAX_SINGLE_FILE_BYTES`, `CODEDNA_EXECUTION_BUDGET_SECONDS` — Optional archive/time safety limits.
+   - `CODEDNA_GITHUB_API_MAX_COMMITS`, `CODEDNA_GITHUB_API_DETAIL_COMMITS` — Optional GitHub REST API evolution caps.
+4. Click **Deploy**.
+
+### Serverless vs. Local Mode Differences
+
+| Feature | Local (`uvicorn` + Vite) | Vercel Serverless (`VERCEL=1`) |
+| :--- | :--- | :--- |
+| Local filesystem paths | Enabled (with optional `CODEDNA_ALLOWED_ROOTS`) | Disabled (`400 LOCAL_PATHS_UNSUPPORTED_ON_SERVERLESS`) |
+| Background Jobs (`/api/v1/jobs`) | Enabled (default in UI) | Disabled (`501 JOB_MODE_UNAVAILABLE_SERVERLESS`); UI switches to Sync |
+| Public GitHub HTTPS URLs | Full `git clone` via GitPython | Safe tarball download + GitHub REST API evolution fallback (no `git` binary needed) |
+| `/tmp` cleanup | Always deleted after analysis | Always deleted after analysis |
+
 ## Optional Environment Configuration
 
 **Backend**

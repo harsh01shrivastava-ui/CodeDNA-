@@ -92,15 +92,42 @@ function collectPartialIssues(result: FullAnalysisResponse): PartialIssue[] {
   return issues;
 }
 
+export interface UseAnalysisOptions {
+  pollIntervalMs?: number;
+  backgroundJobsEnabled?: boolean;
+}
+
 /**
  * Manages repository analysis lifecycle for both background job polling
- * (default) and synchronous execution, with full cancellation and error handling.
+ * (default locally) and synchronous execution (default on serverless runtimes),
+ * with full cancellation and error handling.
  */
 export function useAnalysis(
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  options: UseAnalysisOptions = {},
 ): UseAnalysisReturn {
-  // Background job mode is the default per project decision.
-  const [mode, setMode] = useState<AnalysisMode>("job");
+  const {
+    pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    backgroundJobsEnabled = true,
+  } = options;
+
+  // Default to background jobs locally once /health confirms support;
+  // stay in sync mode until confirmed or when disabled on serverless runtimes.
+  const [modePreference, setModePreference] = useState<AnalysisMode | null>(null);
+  const effectiveMode: AnalysisMode = backgroundJobsEnabled
+    ? (modePreference ?? "job")
+    : "sync";
+
+  const setMode = useCallback(
+    (nextMode: AnalysisMode) => {
+      if (!backgroundJobsEnabled && nextMode === "job") {
+        setModePreference("sync");
+        return;
+      }
+      setModePreference(nextMode);
+    },
+    [backgroundJobsEnabled],
+  );
+
   const [isLoading, setIsLoading] = useState(false);
   const [activeJob, setActiveJob] = useState<JobStatusResponse | null>(null);
   const [recentJobs, setRecentJobs] = useState<JobStatusResponse[]>([]);
@@ -120,13 +147,17 @@ export function useAnalysis(
   }, []);
 
   const refreshRecentJobs = useCallback(async () => {
+    if (!backgroundJobsEnabled) {
+      setRecentJobs([]);
+      return;
+    }
     try {
       const jobs = await listAnalysisJobs(10);
       setRecentJobs(jobs);
     } catch {
       // Non-critical sidebar list; ignore background refresh failures silently.
     }
-  }, []);
+  }, [backgroundJobsEnabled]);
 
   useEffect(() => {
     void refreshRecentJobs();
@@ -232,7 +263,7 @@ export function useAnalysis(
       setError(null);
 
       try {
-        if (mode === "sync") {
+        if (effectiveMode === "sync") {
           setActiveJob(null);
           const syncResult = await runSyncAnalysis(request, controller.signal);
           if (controller.signal.aborted) return;
@@ -253,7 +284,7 @@ export function useAnalysis(
         void refreshRecentJobs();
       }
     },
-    [mode, pollUntilComplete, refreshRecentJobs, stopPendingWork],
+    [effectiveMode, pollUntilComplete, refreshRecentJobs, stopPendingWork],
   );
 
   const partialIssues = useMemo(
@@ -262,7 +293,7 @@ export function useAnalysis(
   );
 
   return {
-    mode,
+    mode: effectiveMode,
     setMode,
     isLoading,
     activeJob,

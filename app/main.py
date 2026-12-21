@@ -16,6 +16,9 @@ from app.api import (
     DEFAULT_MAX_WORKERS,
     HealthResponse,
     JobStore,
+    RuntimeFeatures,
+    get_runtime_features,
+    is_serverless_mode,
     register_exception_handlers,
     router as api_v1_router,
 )
@@ -48,12 +51,17 @@ def create_app(
     max_workers: int = DEFAULT_MAX_WORKERS,
     max_jobs: int = DEFAULT_MAX_JOBS,
 ) -> FastAPI:
-    """Create and configure a local-only CodeDNA FastAPI application instance."""
+    """Create and configure a CodeDNA FastAPI application instance."""
     orchestrator = AnalysisOrchestrator(allowed_roots=allowed_roots)
-    job_store = JobStore(
-        orchestrator=orchestrator,
-        max_workers=max_workers,
-        max_jobs=max_jobs,
+    serverless = is_serverless_mode()
+    job_store: JobStore | None = (
+        None
+        if serverless
+        else JobStore(
+            orchestrator=orchestrator,
+            max_workers=max_workers,
+            max_jobs=max_jobs,
+        )
     )
 
     @asynccontextmanager
@@ -61,7 +69,8 @@ def create_app(
         try:
             yield
         finally:
-            job_store.shutdown(wait=True)
+            if job_store is not None:
+                job_store.shutdown(wait=True)
 
     application = FastAPI(
         title=APP_TITLE,
@@ -88,8 +97,13 @@ def create_app(
 
     @application.get("/health", response_model=HealthResponse, tags=["system"])
     def health_check() -> HealthResponse:
-        """Return API liveness metadata."""
-        return HealthResponse(status="ok", service=APP_TITLE, version=APP_VERSION)
+        """Return API liveness metadata and runtime feature flags."""
+        return HealthResponse(
+            status="ok",
+            service=APP_TITLE,
+            version=APP_VERSION,
+            features=RuntimeFeatures(**get_runtime_features()),
+        )
 
     application.include_router(api_v1_router)
     return application

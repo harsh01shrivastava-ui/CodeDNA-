@@ -64,7 +64,10 @@ export default function App() {
   const [showWarnings, setShowWarnings] = useState(true);
 
   const backend = useBackendHealth();
-  const analysis = useAnalysis();
+  const backgroundJobsEnabled =
+    backend.health?.features?.background_jobs === true;
+  const localPathsEnabled = backend.health?.features?.local_paths ?? true;
+  const analysis = useAnalysis({ backgroundJobsEnabled });
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -98,6 +101,7 @@ export default function App() {
           setShowWarnings(true);
           void analysis.loadJobResult(jobId);
         }}
+        backgroundJobsEnabled={backgroundJobsEnabled}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -109,6 +113,8 @@ export default function App() {
           isLoading={analysis.isLoading}
           mode={analysis.mode}
           onModeChange={analysis.setMode}
+          backgroundJobsEnabled={backgroundJobsEnabled}
+          localPathsEnabled={localPathsEnabled}
           backendStatus={backend.status}
           onRecheckBackend={backend.recheck}
           theme={theme}
@@ -136,8 +142,9 @@ export default function App() {
             >
               <button
                 type="button"
+                disabled={!backgroundJobsEnabled}
                 onClick={() => analysis.setMode("job")}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                className={`rounded-md px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
                   analysis.mode === "job" ? "bg-blue-600 text-white" : ""
                 }`}
               >
@@ -173,7 +180,11 @@ export default function App() {
           {!analysis.isLoading && !analysis.result && (
             <EmptyState
               title="Ready to analyze a repository"
-              description="Enter a local repository path or a public GitHub HTTPS URL (e.g. https://github.com/owner/repo) above and click Analyze. Background job mode streams live cloning and analysis stages."
+              description={
+                localPathsEnabled
+                  ? "Enter a local repository path or a public GitHub HTTPS URL (e.g. https://github.com/owner/repo) above and click Analyze. Background job mode streams live cloning and analysis stages."
+                  : "Enter a public GitHub HTTPS URL (e.g. https://github.com/owner/repo) above and click Analyze. Deployed serverless mode runs synchronous analysis directly against the GitHub archive and REST API."
+              }
               icon={<Terminal className="h-6 w-6" />}
               action={
                 <div className="flex flex-wrap items-center justify-center gap-2">

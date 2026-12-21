@@ -24,10 +24,19 @@ export interface ErrorResponse {
   error: ErrorDetail;
 }
 
+export type GitCloneMode = "full_git" | "github_api";
+
+export interface RuntimeFeatures {
+  background_jobs: boolean;
+  local_paths: boolean;
+  git_clone_mode: GitCloneMode;
+}
+
 export interface HealthResponse {
   status: "ok";
   service: string;
   version: string;
+  features?: RuntimeFeatures | null;
 }
 
 /* -------------------------------------------------------------------------- */

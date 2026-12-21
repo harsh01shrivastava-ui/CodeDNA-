@@ -6,7 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 
+from .errors import BackgroundJobsUnavailableError
 from .jobs import JobStore
+from .runtime import is_serverless_mode
 from .schemas import (
     AnalysisRequest,
     ComplexityRequest,
@@ -39,6 +41,11 @@ def get_orchestrator(request: Request) -> AnalysisOrchestrator:
 
 def get_job_store(request: Request) -> JobStore:
     """Resolve the application-scoped :class:`JobStore`."""
+    if is_serverless_mode() or request.app.state.job_store is None:
+        raise BackgroundJobsUnavailableError(
+            "Background jobs are unavailable in serverless mode because in-memory state "
+            "does not persist across invocations. Use synchronous POST /api/v1/analyze instead."
+        )
     return request.app.state.job_store
 
 

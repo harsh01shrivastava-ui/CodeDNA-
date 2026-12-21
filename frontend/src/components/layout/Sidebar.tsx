@@ -43,6 +43,7 @@ export interface SidebarProps {
   onCloseMobile: () => void;
   recentJobs: JobStatusResponse[];
   onLoadJob: (jobId: string) => void;
+  backgroundJobsEnabled?: boolean;
 }
 
 const JOB_DOT_COLOR: Record<JobStatusResponse["status"], string> = {
@@ -62,6 +63,7 @@ export function Sidebar({
   onCloseMobile,
   recentJobs,
   onLoadJob,
+  backgroundJobsEnabled = true,
 }: SidebarProps) {
   const sidebarContent = (
     <div className="flex h-full flex-col">
@@ -133,7 +135,7 @@ export function Sidebar({
         })}
 
         {/* Recent background jobs */}
-        {recentJobs.length > 0 && (
+        {backgroundJobsEnabled && recentJobs.length > 0 && (
           <div className="pt-5">
             <p
               className="flex items-center gap-1.5 px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-widest"
@@ -203,7 +205,7 @@ export function Sidebar({
           color: "var(--text-muted)",
         }}
       >
-        Local API mode • /api/v1
+        {backgroundJobsEnabled ? "Local API mode" : "Serverless mode"} • /api/v1
       </div>
     </div>
   );

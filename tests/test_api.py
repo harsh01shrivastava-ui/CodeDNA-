@@ -130,7 +130,16 @@ class TestCodeDNAApi(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         self.assertEqual(
             health.json(),
-            {"status": "ok", "service": "CodeDNA API", "version": "1.0.0"},
+            {
+                "status": "ok",
+                "service": "CodeDNA API",
+                "version": "1.0.0",
+                "features": {
+                    "background_jobs": True,
+                    "local_paths": True,
+                    "git_clone_mode": "full_git",
+                },
+            },
         )
 
         openapi = self.client.get("/openapi.json")

@@ -16,8 +16,15 @@ from app.evolution import analyze_git_evolution
 from app.graph import map_repository_dependencies
 from app.scanner import ScanResult, scan_repository
 
-from .errors import RepositoryPathNotAllowedError
-from .github_source import cloned_github_repository, is_remote_url_input
+from .errors import LocalPathsUnsupportedError, RepositoryPathNotAllowedError
+from .github_archive import downloaded_github_archive, fetch_github_evolution
+from .github_source import (
+    GitHubRepoSpec,
+    cloned_github_repository,
+    is_remote_url_input,
+    validate_github_url,
+)
+from .runtime import is_serverless_mode, should_use_github_archive
 from .schemas import (
     AnalysisRequest,
     AnalysisSummary,
@@ -160,29 +167,56 @@ class AnalysisOrchestrator:
         self,
         repository_input: str,
         on_stage: StageCallback | None = None,
-    ) -> Iterator[tuple[Path, str]]:
-        """Yield ``(local_root_path, display_identifier)`` for local paths or GitHub URLs.
+        *,
+        need_files: bool = True,
+    ) -> Iterator[tuple[Path | None, str, GitHubRepoSpec | None, float | None]]:
+        """Yield ``(local_root, display_path, github_spec, deadline)`` for local or GitHub inputs.
 
-        Local paths continue to be validated against ``CODEDNA_ALLOWED_ROOTS``.
-        Public GitHub HTTPS URLs are validated strictly and cloned into an
-        isolated temporary directory that is cleaned up after the caller finishes.
+        - Local paths enforce ``CODEDNA_ALLOWED_ROOTS`` and are rejected on serverless runtimes.
+        - Public GitHub HTTPS URLs use full ``git clone`` locally when ``git`` is available,
+          or safe tarball download + GitHub REST API fallback on serverless / git-less runtimes.
         """
         if is_remote_url_input(repository_input):
+            if should_use_github_archive():
+                spec = validate_github_url(repository_input)
+                if not need_files:
+                    yield None, spec.display_url, spec, None
+                    return
+                if on_stage is not None:
+                    on_stage("cloning")
+                with downloaded_github_archive(repository_input) as (
+                    archive_spec,
+                    extract_path,
+                    deadline,
+                ):
+                    yield extract_path, archive_spec.display_url, archive_spec, deadline
+                return
+
             if on_stage is not None:
                 on_stage("cloning")
             with cloned_github_repository(repository_input) as (spec, clone_path):
-                yield clone_path, spec.display_url
+                yield clone_path, spec.display_url, None, None
             return
 
+        if is_serverless_mode():
+            raise LocalPathsUnsupportedError(
+                "Local filesystem paths are not supported in serverless deployment mode. "
+                "Please provide a public HTTPS GitHub repository URL "
+                "(e.g. https://github.com/owner/repository)."
+            )
+
         resolved = self._enforce_allowed_roots(repository_input)
-        yield resolved, str(resolved)
+        yield resolved, str(resolved), None, None
 
     def run_scan(self, request: ScanRequest) -> dict[str, Any]:
         """Run Module 1 (Repository Scanner) only."""
         with self._open_repository_source(request.repository_path) as (
             local_root,
             display_path,
+            _archive_spec,
+            _deadline,
         ):
+            assert local_root is not None
             scan_result = scan_repository(
                 local_root, ignored_dirs=request.ignored_dirs
             )
@@ -195,7 +229,10 @@ class AnalysisOrchestrator:
         with self._open_repository_source(request.repository_path) as (
             local_root,
             _display_path,
+            _archive_spec,
+            _deadline,
         ):
+            assert local_root is not None
             scan_result = scan_repository(
                 local_root, ignored_dirs=request.ignored_dirs
             )
@@ -216,7 +253,10 @@ class AnalysisOrchestrator:
         with self._open_repository_source(request.repository_path) as (
             local_root,
             display_path,
+            _archive_spec,
+            _deadline,
         ):
+            assert local_root is not None
             scan_result = scan_repository(
                 local_root, ignored_dirs=request.ignored_dirs
             )
@@ -234,11 +274,22 @@ class AnalysisOrchestrator:
             return payload
 
     def run_evolution(self, request: EvolutionRequest) -> dict[str, Any]:
-        """Run Module 4 (Git Evolution Analyzer)."""
-        with self._open_repository_source(request.repository_path) as (
-            local_root,
-            display_path,
-        ):
+        """Run Module 4 (Git Evolution Analyzer) or GitHub REST API fallback."""
+        with self._open_repository_source(
+            request.repository_path, need_files=False
+        ) as (local_root, display_path, archive_spec, deadline):
+            if archive_spec is not None:
+                return fetch_github_evolution(
+                    archive_spec,
+                    rev=request.options.rev,
+                    top_n_files=request.options.top_n_files,
+                    hotspot_min_commits=request.options.hotspot_min_commits,
+                    hotspot_frequency_threshold=request.options.hotspot_frequency_threshold,
+                    hotspot_std_multiplier=request.options.hotspot_std_multiplier,
+                    max_commits=request.options.max_commits,
+                    deadline=deadline,
+                )
+            assert local_root is not None
             report = analyze_git_evolution(
                 local_root,
                 rev=request.options.rev,
@@ -257,7 +308,10 @@ class AnalysisOrchestrator:
         with self._open_repository_source(request.repository_path) as (
             local_root,
             _display_path,
+            _archive_spec,
+            _deadline,
         ):
+            assert local_root is not None
             scan_result = scan_repository(
                 local_root, ignored_dirs=request.ignored_dirs
             )
@@ -280,10 +334,12 @@ class AnalysisOrchestrator:
         """Run the requested subset (or all) of CodeDNA's five modules."""
         started = time.perf_counter()
         requested: set[ModuleName] = set(request.include_modules)
+        modules_needing_scan = {"scan", "complexity", "dependencies", "debt"}
+        need_files = bool(requested & modules_needing_scan)
 
         with self._open_repository_source(
-            request.repository_path, on_stage=on_stage
-        ) as (local_root, display_path):
+            request.repository_path, on_stage=on_stage, need_files=need_files
+        ) as (local_root, display_path, archive_spec, deadline):
             resolved = local_root
             scan_payload: dict[str, Any] | None = None
             complexity_payload: dict[str, Any] | None = None
@@ -293,9 +349,9 @@ class AnalysisOrchestrator:
 
             scan_result: ScanResult | None = None
             py_files: list[Path] = []
-            modules_needing_scan = {"scan", "complexity", "dependencies", "debt"}
 
-            if requested & modules_needing_scan:
+            if need_files:
+                assert resolved is not None
                 if on_stage is not None:
                     on_stage("scanning")
                 scan_result = scan_repository(
@@ -311,6 +367,7 @@ class AnalysisOrchestrator:
                     scan_payload["repository_path"] = display_path
 
             if "complexity" in requested:
+                assert resolved is not None
                 if on_stage is not None:
                     on_stage("complexity")
                 complexity_report = analyze_python_files(
@@ -325,6 +382,7 @@ class AnalysisOrchestrator:
                 )
 
             if "dependencies" in requested:
+                assert resolved is not None
                 if on_stage is not None:
                     on_stage("dependencies")
                 dependency_report = map_repository_dependencies(
@@ -341,19 +399,33 @@ class AnalysisOrchestrator:
             if "evolution" in requested:
                 if on_stage is not None:
                     on_stage("evolution")
-                evolution_report = analyze_git_evolution(
-                    resolved,
-                    rev=request.evolution.rev,
-                    top_n_files=request.evolution.top_n_files,
-                    hotspot_min_commits=request.evolution.hotspot_min_commits,
-                    hotspot_frequency_threshold=request.evolution.hotspot_frequency_threshold,
-                    hotspot_std_multiplier=request.evolution.hotspot_std_multiplier,
-                    max_commits=request.evolution.max_commits,
-                )
-                evolution_payload = evolution_report.to_dict()
-                evolution_payload["repository_path"] = display_path
+                if archive_spec is not None:
+                    evolution_payload = fetch_github_evolution(
+                        archive_spec,
+                        rev=request.evolution.rev,
+                        top_n_files=request.evolution.top_n_files,
+                        hotspot_min_commits=request.evolution.hotspot_min_commits,
+                        hotspot_frequency_threshold=request.evolution.hotspot_frequency_threshold,
+                        hotspot_std_multiplier=request.evolution.hotspot_std_multiplier,
+                        max_commits=request.evolution.max_commits,
+                        deadline=deadline,
+                    )
+                else:
+                    assert resolved is not None
+                    evolution_report = analyze_git_evolution(
+                        resolved,
+                        rev=request.evolution.rev,
+                        top_n_files=request.evolution.top_n_files,
+                        hotspot_min_commits=request.evolution.hotspot_min_commits,
+                        hotspot_frequency_threshold=request.evolution.hotspot_frequency_threshold,
+                        hotspot_std_multiplier=request.evolution.hotspot_std_multiplier,
+                        max_commits=request.evolution.max_commits,
+                    )
+                    evolution_payload = evolution_report.to_dict()
+                    evolution_payload["repository_path"] = display_path
 
             if "debt" in requested:
+                assert resolved is not None
                 if on_stage is not None:
                     on_stage("debt")
                 debt_report = analyze_technical_debt_files(
