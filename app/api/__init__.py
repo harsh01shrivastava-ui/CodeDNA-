@@ -7,6 +7,16 @@ from .errors import (
     build_error_payload,
     register_exception_handlers,
 )
+from .github_source import (
+    CLONE_TIMEOUT_ENV_VAR,
+    DEFAULT_CLONE_TIMEOUT_SECONDS,
+    GitHubCloneError,
+    GitHubRepoSpec,
+    InvalidGitHubUrlError,
+    cloned_github_repository,
+    is_remote_url_input,
+    validate_github_url,
+)
 from .jobs import DEFAULT_MAX_JOBS, DEFAULT_MAX_WORKERS, JobStore
 from .routes import router
 from .schemas import (
@@ -33,6 +43,14 @@ from .service import ALLOWED_ROOTS_ENV_VAR, AnalysisOrchestrator, parse_allowed_
 __all__ = [
     "ALL_MODULES",
     "ALLOWED_ROOTS_ENV_VAR",
+    "CLONE_TIMEOUT_ENV_VAR",
+    "DEFAULT_CLONE_TIMEOUT_SECONDS",
+    "GitHubCloneError",
+    "GitHubRepoSpec",
+    "InvalidGitHubUrlError",
+    "cloned_github_repository",
+    "is_remote_url_input",
+    "validate_github_url",
     "AnalysisOrchestrator",
     "AnalysisRequest",
     "AnalysisSummary",

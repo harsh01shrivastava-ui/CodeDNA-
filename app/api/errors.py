@@ -14,6 +14,8 @@ from app.scanner import (
     RepositoryScanError,
 )
 
+from .github_source import GitHubCloneError, InvalidGitHubUrlError
+
 
 class RepositoryPathNotAllowedError(Exception):
     """Raised when a requested path is outside ``CODEDNA_ALLOWED_ROOTS``."""
@@ -87,6 +89,28 @@ def register_exception_handlers(app: FastAPI) -> None:
         return _json_error(
             status.HTTP_400_BAD_REQUEST,
             "INVALID_REPOSITORY_PATH",
+            str(exc),
+        )
+
+    @app.exception_handler(InvalidGitHubUrlError)
+    async def handle_invalid_github_url(
+        _request: Request,
+        exc: InvalidGitHubUrlError,
+    ) -> JSONResponse:
+        return _json_error(
+            status.HTTP_400_BAD_REQUEST,
+            "INVALID_GITHUB_URL",
+            str(exc),
+        )
+
+    @app.exception_handler(GitHubCloneError)
+    async def handle_github_clone_error(
+        _request: Request,
+        exc: GitHubCloneError,
+    ) -> JSONResponse:
+        return _json_error(
+            exc.status_code,
+            exc.code,
             str(exc),
         )
 

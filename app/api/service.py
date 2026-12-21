@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from app.graph import map_repository_dependencies
 from app.scanner import ScanResult, scan_repository
 
 from .errors import RepositoryPathNotAllowedError
+from .github_source import cloned_github_repository, is_remote_url_input
 from .schemas import (
     AnalysisRequest,
     AnalysisSummary,
@@ -153,83 +155,122 @@ class AnalysisOrchestrator:
             f"Repository path '{resolved}' is outside allowed roots."
         )
 
-    def _scan_with_policy(
+    @contextmanager
+    def _open_repository_source(
         self,
-        repository_path: str | Path,
-        ignored_dirs: list[str] | None,
-    ) -> ScanResult:
-        resolved = self._enforce_allowed_roots(repository_path)
-        return scan_repository(resolved, ignored_dirs=ignored_dirs)
+        repository_input: str,
+        on_stage: StageCallback | None = None,
+    ) -> Iterator[tuple[Path, str]]:
+        """Yield ``(local_root_path, display_identifier)`` for local paths or GitHub URLs.
+
+        Local paths continue to be validated against ``CODEDNA_ALLOWED_ROOTS``.
+        Public GitHub HTTPS URLs are validated strictly and cloned into an
+        isolated temporary directory that is cleaned up after the caller finishes.
+        """
+        if is_remote_url_input(repository_input):
+            if on_stage is not None:
+                on_stage("cloning")
+            with cloned_github_repository(repository_input) as (spec, clone_path):
+                yield clone_path, spec.display_url
+            return
+
+        resolved = self._enforce_allowed_roots(repository_input)
+        yield resolved, str(resolved)
 
     def run_scan(self, request: ScanRequest) -> dict[str, Any]:
         """Run Module 1 (Repository Scanner) only."""
-        scan_result = self._scan_with_policy(
-            request.repository_path, request.ignored_dirs
-        )
-        return scan_result.to_dict()
+        with self._open_repository_source(request.repository_path) as (
+            local_root,
+            display_path,
+        ):
+            scan_result = scan_repository(
+                local_root, ignored_dirs=request.ignored_dirs
+            )
+            payload = scan_result.to_dict()
+            payload["repository_path"] = display_path
+            return payload
 
     def run_complexity(self, request: ComplexityRequest) -> dict[str, Any]:
         """Run Module 1 discovery followed by Module 2 (Complexity Analyzer)."""
-        scan_result = self._scan_with_policy(
-            request.repository_path, request.ignored_dirs
-        )
-        py_files = _select_python_files(scan_result)
-        report = analyze_python_files(
-            py_files,
-            complexity_threshold=request.options.complexity_threshold,
-            long_function_threshold=request.options.long_function_threshold,
-        )
-        return _normalize_complexity_payload(
-            report.to_dict(),
-            scan_result.repository_path,
-            include_file_details=request.include_file_details,
-        )
+        with self._open_repository_source(request.repository_path) as (
+            local_root,
+            _display_path,
+        ):
+            scan_result = scan_repository(
+                local_root, ignored_dirs=request.ignored_dirs
+            )
+            py_files = _select_python_files(scan_result)
+            report = analyze_python_files(
+                py_files,
+                complexity_threshold=request.options.complexity_threshold,
+                long_function_threshold=request.options.long_function_threshold,
+            )
+            return _normalize_complexity_payload(
+                report.to_dict(),
+                scan_result.repository_path,
+                include_file_details=request.include_file_details,
+            )
 
     def run_dependencies(self, request: DependencyRequest) -> dict[str, Any]:
         """Run Module 1 discovery followed by Module 3 (Dependency Mapper)."""
-        scan_result = self._scan_with_policy(
-            request.repository_path, request.ignored_dirs
-        )
-        py_files = _select_python_files(scan_result)
-        report = map_repository_dependencies(
-            scan_result.repository_path,
-            py_files,
-            high_connectivity_threshold=request.options.high_connectivity_threshold,
-        )
-        return _trim_dependency_payload(
-            report.to_dict(),
-            include_file_details=request.include_file_details,
-        )
+        with self._open_repository_source(request.repository_path) as (
+            local_root,
+            display_path,
+        ):
+            scan_result = scan_repository(
+                local_root, ignored_dirs=request.ignored_dirs
+            )
+            py_files = _select_python_files(scan_result)
+            report = map_repository_dependencies(
+                scan_result.repository_path,
+                py_files,
+                high_connectivity_threshold=request.options.high_connectivity_threshold,
+            )
+            payload = _trim_dependency_payload(
+                report.to_dict(),
+                include_file_details=request.include_file_details,
+            )
+            payload["repository_root"] = display_path
+            return payload
 
     def run_evolution(self, request: EvolutionRequest) -> dict[str, Any]:
         """Run Module 4 (Git Evolution Analyzer)."""
-        resolved = self._enforce_allowed_roots(request.repository_path)
-        report = analyze_git_evolution(
-            resolved,
-            rev=request.options.rev,
-            top_n_files=request.options.top_n_files,
-            hotspot_min_commits=request.options.hotspot_min_commits,
-            hotspot_frequency_threshold=request.options.hotspot_frequency_threshold,
-            hotspot_std_multiplier=request.options.hotspot_std_multiplier,
-            max_commits=request.options.max_commits,
-        )
-        return report.to_dict()
+        with self._open_repository_source(request.repository_path) as (
+            local_root,
+            display_path,
+        ):
+            report = analyze_git_evolution(
+                local_root,
+                rev=request.options.rev,
+                top_n_files=request.options.top_n_files,
+                hotspot_min_commits=request.options.hotspot_min_commits,
+                hotspot_frequency_threshold=request.options.hotspot_frequency_threshold,
+                hotspot_std_multiplier=request.options.hotspot_std_multiplier,
+                max_commits=request.options.max_commits,
+            )
+            payload = report.to_dict()
+            payload["repository_path"] = display_path
+            return payload
 
     def run_debt(self, request: DebtRequest) -> dict[str, Any]:
         """Run Module 1 discovery followed by Module 5 (Technical Debt Analyzer)."""
-        scan_result = self._scan_with_policy(
-            request.repository_path, request.ignored_dirs
-        )
-        py_files = _select_python_files(scan_result)
-        report = analyze_technical_debt_files(
-            py_files,
-            thresholds=request.options.to_debt_thresholds(),
-        )
-        return _normalize_debt_payload(
-            report.to_dict(),
-            scan_result.repository_path,
-            include_file_details=request.include_file_details,
-        )
+        with self._open_repository_source(request.repository_path) as (
+            local_root,
+            _display_path,
+        ):
+            scan_result = scan_repository(
+                local_root, ignored_dirs=request.ignored_dirs
+            )
+            py_files = _select_python_files(scan_result)
+            report = analyze_technical_debt_files(
+                py_files,
+                thresholds=request.options.to_debt_thresholds(),
+            )
+            return _normalize_debt_payload(
+                report.to_dict(),
+                scan_result.repository_path,
+                include_file_details=request.include_file_details,
+            )
 
     def run_analysis(
         self,
@@ -239,107 +280,115 @@ class AnalysisOrchestrator:
         """Run the requested subset (or all) of CodeDNA's five modules."""
         started = time.perf_counter()
         requested: set[ModuleName] = set(request.include_modules)
-        resolved = self._enforce_allowed_roots(request.repository_path)
 
-        scan_payload: dict[str, Any] | None = None
-        complexity_payload: dict[str, Any] | None = None
-        dependency_payload: dict[str, Any] | None = None
-        evolution_payload: dict[str, Any] | None = None
-        debt_payload: dict[str, Any] | None = None
+        with self._open_repository_source(
+            request.repository_path, on_stage=on_stage
+        ) as (local_root, display_path):
+            resolved = local_root
+            scan_payload: dict[str, Any] | None = None
+            complexity_payload: dict[str, Any] | None = None
+            dependency_payload: dict[str, Any] | None = None
+            evolution_payload: dict[str, Any] | None = None
+            debt_payload: dict[str, Any] | None = None
 
-        scan_result: ScanResult | None = None
-        py_files: list[Path] = []
-        modules_needing_scan = {"scan", "complexity", "dependencies", "debt"}
+            scan_result: ScanResult | None = None
+            py_files: list[Path] = []
+            modules_needing_scan = {"scan", "complexity", "dependencies", "debt"}
 
-        if requested & modules_needing_scan:
-            if on_stage is not None:
-                on_stage("scanning")
-            scan_result = scan_repository(resolved, ignored_dirs=request.ignored_dirs)
-            resolved = scan_result.repository_path
-            py_files = _select_python_files(scan_result)
-            if "scan" in requested:
-                scan_payload = _trim_scan_payload(
-                    scan_result.to_dict(),
+            if requested & modules_needing_scan:
+                if on_stage is not None:
+                    on_stage("scanning")
+                scan_result = scan_repository(
+                    resolved, ignored_dirs=request.ignored_dirs
+                )
+                resolved = scan_result.repository_path
+                py_files = _select_python_files(scan_result)
+                if "scan" in requested:
+                    scan_payload = _trim_scan_payload(
+                        scan_result.to_dict(),
+                        include_file_details=request.include_file_details,
+                    )
+                    scan_payload["repository_path"] = display_path
+
+            if "complexity" in requested:
+                if on_stage is not None:
+                    on_stage("complexity")
+                complexity_report = analyze_python_files(
+                    py_files,
+                    complexity_threshold=request.complexity.complexity_threshold,
+                    long_function_threshold=request.complexity.long_function_threshold,
+                )
+                complexity_payload = _normalize_complexity_payload(
+                    complexity_report.to_dict(),
+                    resolved,
                     include_file_details=request.include_file_details,
                 )
 
-        if "complexity" in requested:
-            if on_stage is not None:
-                on_stage("complexity")
-            complexity_report = analyze_python_files(
-                py_files,
-                complexity_threshold=request.complexity.complexity_threshold,
-                long_function_threshold=request.complexity.long_function_threshold,
-            )
-            complexity_payload = _normalize_complexity_payload(
-                complexity_report.to_dict(),
-                resolved,
-                include_file_details=request.include_file_details,
+            if "dependencies" in requested:
+                if on_stage is not None:
+                    on_stage("dependencies")
+                dependency_report = map_repository_dependencies(
+                    resolved,
+                    py_files,
+                    high_connectivity_threshold=request.dependencies.high_connectivity_threshold,
+                )
+                dependency_payload = _trim_dependency_payload(
+                    dependency_report.to_dict(),
+                    include_file_details=request.include_file_details,
+                )
+                dependency_payload["repository_root"] = display_path
+
+            if "evolution" in requested:
+                if on_stage is not None:
+                    on_stage("evolution")
+                evolution_report = analyze_git_evolution(
+                    resolved,
+                    rev=request.evolution.rev,
+                    top_n_files=request.evolution.top_n_files,
+                    hotspot_min_commits=request.evolution.hotspot_min_commits,
+                    hotspot_frequency_threshold=request.evolution.hotspot_frequency_threshold,
+                    hotspot_std_multiplier=request.evolution.hotspot_std_multiplier,
+                    max_commits=request.evolution.max_commits,
+                )
+                evolution_payload = evolution_report.to_dict()
+                evolution_payload["repository_path"] = display_path
+
+            if "debt" in requested:
+                if on_stage is not None:
+                    on_stage("debt")
+                debt_report = analyze_technical_debt_files(
+                    py_files,
+                    thresholds=request.debt.to_debt_thresholds(),
+                )
+                debt_payload = _normalize_debt_payload(
+                    debt_report.to_dict(),
+                    resolved,
+                    include_file_details=request.include_file_details,
+                )
+
+            summary = _build_summary(
+                scan_result=scan_result,
+                python_file_count=len(py_files) if scan_result is not None else None,
+                complexity_payload=complexity_payload,
+                dependency_payload=dependency_payload,
+                evolution_payload=evolution_payload,
+                debt_payload=debt_payload,
             )
 
-        if "dependencies" in requested:
-            if on_stage is not None:
-                on_stage("dependencies")
-            dependency_report = map_repository_dependencies(
-                resolved,
-                py_files,
-                high_connectivity_threshold=request.dependencies.high_connectivity_threshold,
-            )
-            dependency_payload = _trim_dependency_payload(
-                dependency_report.to_dict(),
-                include_file_details=request.include_file_details,
-            )
+            duration_ms = int((time.perf_counter() - started) * 1000)
 
-        if "evolution" in requested:
-            if on_stage is not None:
-                on_stage("evolution")
-            evolution_report = analyze_git_evolution(
-                resolved,
-                rev=request.evolution.rev,
-                top_n_files=request.evolution.top_n_files,
-                hotspot_min_commits=request.evolution.hotspot_min_commits,
-                hotspot_frequency_threshold=request.evolution.hotspot_frequency_threshold,
-                hotspot_std_multiplier=request.evolution.hotspot_std_multiplier,
-                max_commits=request.evolution.max_commits,
+            return FullAnalysisResponse(
+                repository_path=display_path,
+                generated_at=datetime.now(timezone.utc).isoformat(),
+                duration_ms=duration_ms,
+                modules_executed=list(request.include_modules),
+                summary=summary,
+                scan=scan_payload,
+                complexity=complexity_payload,
+                dependencies=dependency_payload,
+                evolution=evolution_payload,
+                debt=debt_payload,
             )
-            evolution_payload = evolution_report.to_dict()
-
-        if "debt" in requested:
-            if on_stage is not None:
-                on_stage("debt")
-            debt_report = analyze_technical_debt_files(
-                py_files,
-                thresholds=request.debt.to_debt_thresholds(),
-            )
-            debt_payload = _normalize_debt_payload(
-                debt_report.to_dict(),
-                resolved,
-                include_file_details=request.include_file_details,
-            )
-
-        summary = _build_summary(
-            scan_result=scan_result,
-            python_file_count=len(py_files) if scan_result is not None else None,
-            complexity_payload=complexity_payload,
-            dependency_payload=dependency_payload,
-            evolution_payload=evolution_payload,
-            debt_payload=debt_payload,
-        )
-
-        duration_ms = int((time.perf_counter() - started) * 1000)
-
-        return FullAnalysisResponse(
-            repository_path=str(resolved),
-            generated_at=datetime.now(timezone.utc).isoformat(),
-            duration_ms=duration_ms,
-            modules_executed=list(request.include_modules),
-            summary=summary,
-            scan=scan_payload,
-            complexity=complexity_payload,
-            dependencies=dependency_payload,
-            evolution=evolution_payload,
-            debt=debt_payload,
-        )
 
 
 def _build_summary(

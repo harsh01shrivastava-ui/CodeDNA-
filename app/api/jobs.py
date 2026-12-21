@@ -21,6 +21,7 @@ from .errors import (
     JobNotReadyError,
     RepositoryPathNotAllowedError,
 )
+from .github_source import GitHubCloneError, InvalidGitHubUrlError
 from .schemas import (
     AnalysisRequest,
     ErrorDetail,
@@ -46,6 +47,10 @@ def _exception_to_error_detail(exc: Exception) -> ErrorDetail:
         return ErrorDetail(code="REPOSITORY_PERMISSION_DENIED", message=str(exc))
     if isinstance(exc, InvalidRepositoryPathError):
         return ErrorDetail(code="INVALID_REPOSITORY_PATH", message=str(exc))
+    if isinstance(exc, InvalidGitHubUrlError):
+        return ErrorDetail(code="INVALID_GITHUB_URL", message=str(exc))
+    if isinstance(exc, GitHubCloneError):
+        return ErrorDetail(code=exc.code, message=str(exc))
     if isinstance(exc, RepositoryScanError):
         return ErrorDetail(code="REPOSITORY_SCAN_ERROR", message=str(exc))
     return ErrorDetail(
